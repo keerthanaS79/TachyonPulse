@@ -27,6 +27,18 @@ def run_profiler(args):
     if code !=0:
         sys.exit(f"Profiler exited with code {code}")
 
+def sample_collapsed(pid, out, duration, rate, tasks, mode="wall", async_mode="all"):
+    """Sample a live process into a collapsed-stacks file (one line per distinct stack)."""
+    args = ["attach", "--collapsed", "-o", str(out), "-d", str(duration), "-r", str(rate)]
+    if tasks:
+        args += ["--async-aware", "--async-mode", async_mode]
+    else:
+        args += ["--all-threads", "--mode", mode]  # --mode cannot be combined with --async-aware
+    run_profiler(args + [str(pid)])
+    out = Path(out)
+    if not out.exists() or out.stat().st_size == 0:
+        sys.exit("Error: no stacks were captured")
+    return len(out.read_text(encoding="utf-8").splitlines())
 
 def dump(opts):
     args =["dump"]
@@ -49,6 +61,19 @@ def record(opts):
         sys.exit(f"Error: no stacks were captured")
     lines=out.read_text(encoding="utf-8").splitlines()
     print(f"Recorded {len(lines)} stacks to {out}")
+
+#-------task 3--------
+
+def blockers(opts):
+    import blocker_detector
+
+    if opts.pid is not None:
+        check_target(opts.pid)
+    code = blocker_detector.run(opts, PROFILER)
+    if code:
+        sys.exit(code)
+
+#-------task 4--------
 
 def main():
     if sys.version_info<(3,15):
@@ -74,3 +99,4 @@ def main():
 
 if __name__=="__main__":       
     main()
+
