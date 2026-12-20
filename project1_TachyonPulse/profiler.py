@@ -1,3 +1,4 @@
+
 import time
 import threading
 from collections import defaultdict
@@ -21,25 +22,33 @@ class TachyonProfiler:
         return elapsed
 
     def report(self):
-        print("\n=== TachyonPulse Report ===")
+        print("\n=== TachyonPulse Performance Report ===")
 
         for task, values in self.metrics.items():
-            avg = sum(values) / len(values)
 
-            print(f"Task: {task}")
+            total = sum(values)
+            avg = total / len(values)
+            minimum = min(values)
+            maximum = max(values)
+
+            print(f"\nTask: {task}")
             print(f"Count: {len(values)}")
-            print(f"Average: {avg:.6f} seconds")
-            print("------------------------")
+            print(f"Total Time: {total:.6f} seconds")
+            print(f"Average Time: {avg:.6f} seconds")
+            print(f"Minimum Time: {minimum:.6f} seconds")
+            print(f"Maximum Time: {maximum:.6f} seconds")
+            print("------------------------------------")
+
+
 if __name__ == "__main__":
 
     profiler = TachyonProfiler()
 
     print("TachyonPulse Profiler Started")
 
-    start = profiler.start()
-
-    time.sleep(2)
-
-    profiler.stop("Test Task", start)
+    for i in range(3):
+        start = profiler.start()
+        time.sleep(1)
+        profiler.stop("Test Task", start)
 
     profiler.report()
