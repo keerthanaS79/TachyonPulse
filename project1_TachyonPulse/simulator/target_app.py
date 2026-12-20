@@ -19,7 +19,7 @@ async def cpu_spike():
 
 @app.get("/block")
 async def block_loop():
-    await asyncio.sleep(0.2)  # Block for 0.2 seconds
+    await asyncio.sleep(2)  # Block for 2 seconds
     return {"message": "Blocking operation completed."}
 
 @app.get("/choas")
