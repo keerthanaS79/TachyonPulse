@@ -10,13 +10,14 @@ PROFILER=[sys.executable, "-m", "profiling.sampling"]
 def check_target(pid):
     if pid<=0:
         sys.exit("Error: PID must be a positive number")
-        if os.name!="nt":
-            try:
-                os.kill(pid,0)
-            except ProcessLookupError:
-                sys.exit(f"error: no process with PID{pid}")
-            except PermissionError:
-                pass
+        
+    if os.name!="nt":
+        try:
+            os.kill(pid,0)
+        except ProcessLookupError:
+            sys.exit(f"error: no process with PID{pid}")
+        except PermissionError:
+            pass
 
 
 def run_profiler(args):
@@ -51,9 +52,9 @@ def dump(opts):
 
 def record(opts):
     out= Path(opts.output)
-    args=["attach","--collapsed","-o",str(out),"-d",str(opts.duration),"r",opts.rate]
+    args=["attach","--collapsed","-o",str(out),"-d",str(opts.duration),"-r",opts.rate]
     if opts.tasks:
-        args +=["async-aware","--async-mode","all"]
+        args +=["--async-aware","--async-mode","all"]
     else:
         args +=["--all-threads"]
     run_profiler(args+[str(opts.pid)])
@@ -78,24 +79,24 @@ def blockers(opts):
 def main():
     if sys.version_info<(3,15):
         sys.exit("Error: TachyonPulse requires Python 3.15 or higher")
-        common =argparse.ArgumentParser(add_help=False)
-        common.add_argument("pid",type=int,help="PID of the target process" )
-        common.add_argument("--tasks",action="store_true",help="follow asyncio tasks instead of threads")
-        parser = argparse.ArgumentParser(description="Attach to a live Python process")
-        sub=parser.add_subparsers(dest="command",required=True)
+    common =argparse.ArgumentParser(add_help=False)
+    common.add_argument("pid",type=int,help="PID of the target process" )
+    common.add_argument("--tasks",action="store_true",help="follow asyncio tasks instead of threads")
+    parser = argparse.ArgumentParser(description="Attach to a live Python process")
+    sub=parser.add_subparsers(dest="command",required=True)
 
-        p=sub.add_parser("dump",parents=[common],help="dump the current stacks of the target process")
-        p.set_defaults(func=dump)
+    p=sub.add_parser("dump",parents=[common],help="dump the current stacks of the target process")
+    p.set_defaults(func=dump)
 
-        p=sub.add_parser("record",parents=[common],help="sample raw stacks to a file for later analysis")
-        p.add_argument("-o","--output",help="output file for stacks")
-        p.add_argument("-d","--duration",type=int,default=20,help="duration of sampling in seconds")
-        p.add_argument("-r","--rate",default="1khz",help="sampling rate in Hz")
-        p.set_defaults(func=record)
+    p=sub.add_parser("record",parents=[common],help="sample raw stacks to a file for later analysis")
+    p.add_argument("-o","--output",help="output file for stacks")
+    p.add_argument("-d","--duration",type=int,default=20,help="duration of sampling in seconds")
+    p.add_argument("-r","--rate",default="1khz",help="sampling rate in Hz")
+    p.set_defaults(func=record)
 
-        opts=parser.parse_args()
-        check_target(opts.pid)
-        opts.func(opts)
+    opts=parser.parse_args()
+    check_target(opts.pid)
+    opts.func(opts)
 
 if __name__=="__main__":       
     main()

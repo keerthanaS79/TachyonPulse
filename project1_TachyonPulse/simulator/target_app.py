@@ -22,6 +22,11 @@ async def block_loop():
     await asyncio.sleep(2)  # Block for 2 seconds
     return {"message": "Blocking operation completed."}
 
+@app.get("/freeze")
+async def freeze_loop():
+    time.sleep(0.15)
+    return {"message": "Freezing for 150ms."}
+
 @app.get("/choas")
 async def chaos():
     # Simulate chaos by randomly choosing an operation to perform
