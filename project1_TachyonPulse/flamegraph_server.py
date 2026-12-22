@@ -151,4 +151,128 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, obj, status: int = HTTPStatus.OK):
         self._send(status, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
-    
+
+class FlamegraphData:
+    """Holds the file paths and re-parses only when the collapsed file changes."""
+
+    def __init__(self, collapsed: Path, blockers: Path | None, interval_ms: float | None):
+        self.collapsed = collapsed
+        self.blockers = blockers
+        self.interval_ms = interval_ms
+        self._lock = threading.Lock()
+        self._cache: dict[tuple, dict] = {}
+
+    def mtime(self) -> float:
+        return self.collapsed.stat().st_mtime
+
+    def tree(self, hide_idle: bool) -> dict:
+        key = (self.mtime(), hide_idle)
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is None:
+                text = self.collapsed.read_text(encoding="utf-8", errors="replace")
+                hit = build_tree(text, hide_idle)
+                self._cache = {key: hit}  # keep only the latest version
+            return hit
+
+    def meta(self) -> dict:
+        return {
+            "source": self.collapsed.name,
+            "mtime": self.mtime(),
+            "interval_ms": self.interval_ms,
+            "has_blockers": bool(self.blockers and self.blockers.exists()),
+            "generated": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.mtime())),
+        }
+
+    def blocker_report(self) -> dict:
+        if self.blockers and self.blockers.exists():
+            return json.loads(self.blockers.read_text(encoding="utf-8"))
+        return {"blocks": []}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def __init__(self, data: FlamegraphData, ui: str, *args, **kwargs):
+        self.data = data
+        self.ui = ui  # "react" or "html"
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, fmt, *args):  # keep the terminal quiet
+        pass
+
+    def _send(self, status: int, body: bytes, ctype: str):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, status: int = HTTPStatus.OK):
+        self._send(status, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
+
+    def _static(self, rel: str):
+        """Serve a built React asset; refuse anything that escapes frontend/dist."""
+        target = (REACT_DIST / rel).resolve()
+        if REACT_DIST.resolve() not in target.parents or not target.is_file():
+            self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+            return
+        self._send(HTTPStatus.OK, target.read_bytes(), _TYPES.get(target.suffix, "application/octet-stream"))
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        try:
+            if url.path in ("/", "/index.html"):
+                page = (REACT_DIST / "index.html") if self.ui == "react" else UI_FILE
+                self._send(HTTPStatus.OK, page.read_bytes(), "text/html; charset=utf-8")
+            elif url.path.startswith("/assets/") and self.ui == "react":
+                self._static(url.path.lstrip("/"))
+            elif url.path == "/api/flamegraph":
+                hide = parse_qs(url.query).get("idle", ["hide"])[0] != "show"
+                self._json({"meta": self.data.meta(), "tree": self.data.tree(hide)})
+            elif url.path == "/api/blockers":
+                self._json(self.data.blocker_report())
+            elif url.path == "/favicon.ico":
+                self._send(HTTPStatus.NO_CONTENT, b"", "image/x-icon")
+            elif url.path == "/api/meta":
+                self._json(self.data.meta())
+            else:
+                self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+        except FileNotFoundError as e:
+            self._json({"error": f"file not found: {e.filename}"}, HTTPStatus.NOT_FOUND)
+        except Exception as e:  # never kill the server on one bad request
+            self._json({"error": f"{type(e).__name__}: {e}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+
+def serve(collapsed: str | Path, port: int = 8765, host: str = "127.0.0.1",
+          blockers: str | Path | None = None, interval_ms: float | None = None,
+          open_browser: bool = True, ui: str = "auto") -> None:
+    collapsed = Path(collapsed)
+    if not collapsed.exists() or collapsed.stat().st_size == 0:
+        raise SystemExit(f"error: {collapsed} is missing or empty - record some stacks first")
+    has_react = (REACT_DIST / "index.html").exists()
+    if ui == "react" and not has_react:
+        raise SystemExit("error: React UI is not built. Run: cd frontend && npm install && npm run build")
+    ui = "react" if (ui == "react" or (ui == "auto" and has_react)) else "html"
+    if ui == "html" and not UI_FILE.exists():
+        raise SystemExit(f"error: UI file not found next to this script: {UI_FILE.name}")
+    data = FlamegraphData(collapsed, Path(blockers) if blockers else None, interval_ms)
+    try:
+        server = ThreadingHTTPServer((host, port), partial(_Handler, data, ui))
+    except OSError as e:
+        raise SystemExit(f"error: cannot listen on {host}:{port} ({e.strerror}); try --port")
+    shown = "localhost" if host in ("127.0.0.1", "0.0.0.0") else host
+    url = f"http://{shown}:{server.server_address[1]}/"
+    print(f"Flamegraph for {collapsed} is live at {url}   ({ui} UI, Ctrl+C to stop)")
+    if ui == "html" and not has_react:
+        print("note: React UI not built yet (cd frontend && npm install && npm run build); using the plain HTML page")
+    if host not in ("127.0.0.1", "localhost"):
+        print("warning: the profile (file names, function names) is visible to anyone who can reach this port")
+    if open_browser:
+        threading.Timer(0.4, webbrowser.open, args=(url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        server.server_close()

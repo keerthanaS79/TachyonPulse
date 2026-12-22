@@ -96,22 +96,21 @@ class GeckoThread:
     def unique_stacks(self) -> set[int]:
         return {s for s in self.stacks if s is not None}
 
-
-def load_path_resolver(jsonl_path: str | os.PathLike) -> dict[tuple[str, str], str]:
-    """Map (function name, file basename) -> full path using a Tachyon JSONL profile."""
-    strings: dict[int, str] = {}
-    resolver: dict[tuple[str, str], str] = {}
-    for line in Path(jsonl_path).read_text(encoding="utf-8").splitlines():
-        rec = json.loads(line)
-        if rec.get("type") == "string_table":
-            for e in rec["strings"]:
-                strings[e["str_id"]] = e["value"]
-        elif rec.get("type") == "frame_table":
-            for fr in rec["frames"]:
-                path = strings.get(fr["path_str_id"], "")
-                func = strings.get(fr["func_str_id"], "")
-                resolver.setdefault((func, os.path.basename(path)), path)
-    return resolver
+    def load_path_resolver(jsonl_path: str | os.PathLike) -> dict[tuple[str, str], str]:
+        """Map (function name, file basename) -> full path using a Tachyon JSONL profile."""
+        strings: dict[int, str] = {}
+        resolver: dict[tuple[str, str], str] = {}
+        for line in Path(jsonl_path).read_text(encoding="utf-8").splitlines():
+            rec = json.loads(line)
+            if rec.get("type") == "string_table":
+                for e in rec["strings"]:
+                    strings[e["str_id"]] = e["value"]
+            elif rec.get("type") == "frame_table":
+                for fr in rec["frames"]:
+                    path = strings.get(fr["path_str_id"], "")
+                    func = strings.get(fr["func_str_id"], "")
+                    resolver.setdefault((func, os.path.basename(path)), path)
+        return resolver
 
 
 class GeckoProfile:
@@ -203,9 +202,92 @@ class Report:
         }
 
 
-# --------------------------------------------------------------------------
-# Analysis
-# --------------------------------------------------------------------------
+#----result types----
+
+@dataclass
+class Block:
+    source: str  # "thread", "task" or "thread+task"
+    tid: int | None
+    thread_name: str
+    start_abs_ms: float
+    duration_ms: float
+    samples: int
+    kind: str  # "blocking" | "saturation"
+    share: float  # share of the run's samples that sit in the culprit function
+    culprit: Frame
+    stack: list[Frame]
+    code: str = ""
+    task: str | None = None
+    coroutines: list[Frame] = field(default_factory=list)
+
+    @property
+    def severity(self) -> str:
+        if self.duration_ms >= 100:
+            return "CRITICAL"
+        if self.duration_ms >= 50:
+            return "HIGH"
+        return "WARNING"
+
+
+@dataclass
+class ThreadInfo:
+    tid: int | None
+    name: str
+    role: str  # "event-loop" | "worker"
+    samples: int
+    busy_pct: float | None = None
+
+
+@dataclass
+class Report:
+    pid: int | None
+    duration_s: float
+    rate_hz: float | None
+    threshold_ms: float
+    async_aware: bool
+    threads: list[ThreadInfo]
+    blocks: list[Block]
+    t0_abs_ms: float
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        def fr(f: Frame) -> dict:
+            return f.as_dict()
+
+        blocks = []
+        for n, b in enumerate(self.blocks, 1):
+            blocks.append(
+                {
+                    "id": n,
+                    "severity": b.severity,
+                    "kind": b.kind,
+                    "source": b.source,
+                    "start_s": round((b.start_abs_ms - self.t0_abs_ms) / 1000, 4),
+                    "duration_ms": round(b.duration_ms, 2),
+                    "samples": b.samples,
+                    "share": round(b.share, 3),
+                    "tid": b.tid,
+                    "thread": b.thread_name,
+                    "task": b.task,
+                    "culprit": {**fr(b.culprit), "code": b.code},
+                    "stack": [fr(f) for f in b.stack],
+                    "coroutines": [fr(f) for f in b.coroutines],
+                }
+            )
+        return {
+            "pid": self.pid,
+            "duration_s": self.duration_s,
+            "rate_hz": self.rate_hz,
+            "threshold_ms": self.threshold_ms,
+            "async_aware": self.async_aware,
+            "threads": [t.__dict__ for t in self.threads],
+            "blocks": blocks,
+            "notes": self.notes,
+        }
+
+
+#----analysis-----
+
 def is_idle(frames: tuple[Frame, ...]) -> bool:
     """True when the thread is parked in the event loop's selector (waiting for I/O)."""
     if not frames:
@@ -341,167 +423,4 @@ def pick_loop_thread(profile: GeckoProfile) -> GeckoThread | None:
         if n > best_n:
             best, best_n = th, n
     return best
-
-
-def analyze_threads(
-    profile: GeckoProfile, threshold_ms: float
-) -> tuple[list[ThreadInfo], list[Block], list[str]]:
-    notes: list[str] = []
-    loop = pick_loop_thread(profile)
-    infos: list[ThreadInfo] = []
-    blocks: list[Block] = []
-    for th in profile.threads:
-        role = "event-loop" if th is loop else "worker"
-        info = ThreadInfo(th.tid, th.name, role, sum(s is not None for s in th.stacks))
-        if th is loop:
-            idle_cache: dict[int, bool] = {}
-
-            def busy(s: int, th=th, cache=idle_cache) -> bool:
-                v = cache.get(s)
-                if v is None:
-                    v = cache[s] = not is_idle(th.frames(s))
-                return v
-
-            n_busy = sum(1 for s in th.stacks if s is not None and busy(s))
-            info.busy_pct = round(100.0 * n_busy / max(1, len(th.stacks)), 1)
-            for first, last, dt in _runs(th, busy):
-                if last - first + 1 < 2:
-                    continue
-                dur = th.times[last] + dt - th.times[first]
-                if dur >= threshold_ms:
-                    blocks.append(
-                        _make_block("thread", th, profile.start_ms, first, last, dt, True)
-                    )
-        infos.append(info)
-    if loop is None:
-        notes.append(
-            "No asyncio event loop found (no BaseEventLoop._run_once frames). "
-            "Is the target an asyncio app on the standard loop (not uvloop)?"
-        )
-    return infos, blocks, notes
-
-
-def is_task_frame(f: Frame) -> bool:
-    """Tachyon's async-aware mode puts the asyncio task itself at the root of each stack."""
-    return f.file in ("<task>", "") and f.line == 0
-
-
-def _task_name(frames: tuple[Frame, ...]) -> str:
-    return frames[0].func if frames and is_task_frame(frames[0]) else "?"
-
-
-def analyze_tasks(profile: GeckoProfile, min_ms: float = 0.0) -> list[Block]:
-    """Async-aware profile: every stretch where one task kept running without a break.
-
-    In "running" mode Tachyon only emits a sample while some task is executing, so a
-    pause in the samples means the loop was idle or running a plain callback.
-    """
-    blocks: list[Block] = []
-    for th in profile.threads:
-        name_cache: dict[int, str] = {}
-
-        def task_of(s: int, th=th, cache=name_cache) -> str:
-            v = cache.get(s)
-            if v is None:
-                v = cache[s] = _task_name(th.frames(s))
-            return v
-
-        for first, last, dt in _runs(th, lambda s: True, split_key=task_of,
-                                     gap_factor=8, gap_floor_ms=8.0):
-            if last - first + 1 < 2:
-                continue
-            dur = th.times[last] + dt - th.times[first]
-            if dur < min_ms:
-                continue
-            blk = _make_block(
-                "task", th, profile.start_ms, first, last, dt, False,
-                task=task_of(th.stacks[first]),
-            )
-            # coroutine chain = everything after the task frame
-            blk.coroutines = [f for f in blk.stack if not is_task_frame(f)]
-            blocks.append(blk)
-    return blocks
-
-
-def _overlap(a: Block, b: Block) -> float:
-    lo = max(a.start_abs_ms, b.start_abs_ms)
-    hi = min(a.start_abs_ms + a.duration_ms, b.start_abs_ms + b.duration_ms)
-    return max(0.0, hi - lo)
-
-
-def merge_blocks(thread_blocks: list[Block], task_runs: list[Block],
-                 threshold_ms: float) -> list[Block]:
-    """Tag each thread-level event with the asyncio task that was running.
-
-    Task runs can be chopped up by sampler hiccups, so we add up, per task, how
-    much of the event it covers and take the task that covers the most.
-    """
-    used: set[int] = set()
-    for tb in thread_blocks:
-        per_task: Counter = Counter()
-        best_run: dict[str, tuple[float, int]] = {}
-        for k, run in enumerate(task_runs):
-            ov = _overlap(tb, run)
-            if ov <= 0:
-                continue
-            used.add(k)
-            per_task[run.task] += ov
-            if run.task not in best_run or ov > best_run[run.task][0]:
-                best_run[run.task] = (ov, k)
-        if per_task:
-            task, covered = per_task.most_common(1)[0]
-            if covered >= 0.3 * tb.duration_ms:
-                tb.task = task
-                tb.coroutines = task_runs[best_run[task][1]].coroutines
-                tb.source = "thread+task"
-    leftovers = [r for k, r in enumerate(task_runs)
-                 if k not in used and r.duration_ms >= threshold_ms]
-    merged = list(thread_blocks) + leftovers
-    merged.sort(key=lambda b: b.start_abs_ms)
-    return merged
-
-
-def analyze(
-    thread_profile: str | os.PathLike | None,
-    task_profile: str | os.PathLike | None,
-    threshold_ms: float = DEFAULT_THRESHOLD_MS,
-    pid: int | None = None,
-    rate_hz: float | None = None,
-    paths_jsonl: str | os.PathLike | None = None,
-    thread_start_ms: float | None = None,
-) -> Report:
-    if not thread_profile and not task_profile:
-        raise ValueError("need at least one profile to analyze")
-    infos: list[ThreadInfo] = []
-    thread_blocks: list[Block] = []
-    task_blocks: list[Block] = []
-    notes: list[str] = []
-    starts: list[float] = []
-    duration_ms = 0.0
-    resolver = load_path_resolver(paths_jsonl) if paths_jsonl else None
-
-    if thread_profile:
-        tp = GeckoProfile(thread_profile, resolver)
-        if thread_start_ms is not None:  # see record(): replay() loses the real start time
-            tp.start_ms = thread_start_ms
-        infos, thread_blocks, notes = analyze_threads(tp, threshold_ms)
-        starts.append(tp.start_ms)
-        duration_ms = max([duration_ms] + [th.times[-1] for th in tp.threads if th.times])
-    if task_profile:
-        ap = GeckoProfile(task_profile, resolver)
-        task_blocks = analyze_tasks(ap)
-        starts.append(ap.start_ms)
-        duration_ms = max(duration_ms, *[th.times[-1] for th in ap.threads if th.times], 0.0)
-
-    blocks = merge_blocks(thread_blocks, task_blocks, threshold_ms) if task_profile else thread_blocks
-    return Report(
-        pid=pid,
-        duration_s=round(duration_ms / 1000, 2),
-        rate_hz=rate_hz,
-        threshold_ms=threshold_ms,
-        async_aware=bool(task_profile),
-        threads=infos,
-        blocks=blocks,
-        t0_abs_ms=min(starts),
-        notes=notes,
-    )
+    

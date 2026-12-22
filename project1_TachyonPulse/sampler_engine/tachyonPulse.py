@@ -63,7 +63,7 @@ def record(opts):
     lines=out.read_text(encoding="utf-8").splitlines()
     print(f"Recorded {len(lines)} stacks to {out}")
 
-#-------task 3--------
+#-------blocker code--------
 
 def blockers(opts):
     import blocker_detector
@@ -74,7 +74,28 @@ def blockers(opts):
     if code:
         sys.exit(code)
 
-#-------task 4--------
+#-------flamegraph code--------
+
+def flamegraph(opts):
+    import flamegraph_server
+    from blocker_detector import rate_to_hz
+
+    if opts.input:
+        collapsed = Path(opts.input)
+    else:
+        if opts.pid is None:
+            sys.exit("Error: give a PID to sample, or -i/--input with an existing collapsed-stacks file")
+        check_target(opts.pid)
+        collapsed = Path(opts.save or f"tachyon_{opts.pid}.collapsed")
+        print(f"Sampling PID {opts.pid} for {opts.duration}s "
+              f"({'asyncio tasks' if opts.tasks else opts.mode + ' mode, all threads'}) ...")
+        n = sample_collapsed(opts.pid, collapsed, opts.duration, opts.rate, opts.tasks,
+                             mode=opts.mode, async_mode="running")
+        print(f"Recorded {n} distinct stacks to {collapsed}")
+    hz = rate_to_hz(opts.rate)
+    flamegraph_server.serve(collapsed, port=opts.port, host=opts.host, blockers=opts.blockers,
+                            interval_ms=(1000 / hz if hz else None),
+                            open_browser=not opts.no_browser, ui=opts.ui)
 
 def main():
     if sys.version_info<(3,15):
