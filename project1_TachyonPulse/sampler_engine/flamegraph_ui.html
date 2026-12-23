@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TachyonPulse - Flamegraph</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #deddd6;
+    --accent: #c2410c; --accent-soft: #fdeee3; --crit: #b91c1c; --high: #c2410c; --warn: #a16207;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+  header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 20px;
+           background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  h1 span { color: var(--accent); }
+  .src { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+  .spacer { flex: 1; }
+  .ctl { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  input[type=search], select { font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px;
+           background: #fff; color: var(--ink); }
+  input[type=search] { width: 230px; font-family: var(--mono); font-size: 13px; }
+  input[type=search].bad { border-color: var(--crit); background: #fef2f2; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+           color: var(--ink); cursor: pointer; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  main { padding: 16px 20px 40px; max-width: 1700px; margin: 0 auto; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  #crumbs { padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted);
+            display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 38px; }
+  #crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  #crumbs a:hover { text-decoration: underline; }
+  #crumbs .sep { opacity: .5; }
+  #crumbs .match { margin-left: auto; color: var(--ink); background: var(--accent-soft); padding: 1px 8px; border-radius: 10px; }
+  #stage { position: relative; overflow-x: hidden; }
+  canvas { display: block; width: 100%; cursor: pointer; }
+  #tip { position: fixed; pointer-events: none; background: #1d1d1b; color: #f6f5f1; padding: 8px 10px;
+         border-radius: 7px; font-size: 12px; max-width: 460px; display: none; z-index: 20; line-height: 1.5; }
+  #tip b { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  #tip .dim { color: #b8b6ac; }
+  #detail { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13px; min-height: 42px;
+            display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; }
+  #detail .fn { font-family: var(--mono); font-weight: 600; }
+  #detail .dim { color: var(--muted); }
+  .legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-left: auto; }
+  .legend i { width: 90px; height: 8px; border-radius: 4px; display: inline-block;
+              background: linear-gradient(90deg, hsl(48 85% 66%), hsl(24 85% 56%), hsl(2 85% 48%)); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; margin-top: 16px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; margin: 0; padding: 11px 14px;
+             border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; display: flex; gap: 10px; }
+  .card h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { padding: 7px 14px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; }
+  tr:last-child td { border-bottom: 0; }
+  tr.row { cursor: pointer; }
+  tr.row:hover { background: var(--accent-soft); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fnname { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  .file { color: var(--muted); font-size: 11.5px; font-family: var(--mono); }
+  .bar { height: 5px; background: var(--accent-soft); border-radius: 3px; margin-top: 4px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .sev { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 9px; color: #fff; }
+  .sev.CRITICAL { background: var(--crit); } .sev.HIGH { background: var(--high); } .sev.WARNING { background: var(--warn); }
+  .code { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .empty { padding: 18px 14px; color: var(--muted); }
+  #msg { padding: 40px 20px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tachyon<span>Pulse</span> &middot; Flamegraph</h1>
+  <span class="src" id="src"></span>
+  <span class="spacer"></span>
+  <label class="ctl"><input type="search" id="search" placeholder="Search function or file (regex)  /"></label>
+  <label class="ctl">Colour
+    <select id="colour"><option value="heat">Self time (heat)</option><option value="name">Function name</option></select>
+  </label>
+  <label class="ctl"><input type="checkbox" id="idle" checked> Hide idle waits</label>
+  <label class="ctl"><input type="checkbox" id="live"> Live refresh</label>
+  <button id="flip" title="Switch between flame (root at bottom) and icicle (root at top)">Flip</button>
+  <button id="reset" title="Esc">Reset zoom</button>
+</header>
+
+<main>
+  <div class="card">
+    <div id="crumbs"></div>
+    <div id="stage"><canvas id="cv"></canvas></div>
+    <div id="detail"></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Hottest functions <small>by self time - click to find in graph</small></h2><div id="hot"></div></div>
+    <div class="card"><h2>Event-loop blockers <small id="blkmeta"></small></h2><div id="blk"></div></div>
+  </div>
+  <div id="msg" hidden></div>
+</main>
+<div id="tip"></div>
+
+<script>
+"use strict";
+const ROW = 22, PAD = 6;
+const $ = id => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d"), tip = $("tip");
+
+let meta = null, root = null, focus = null, selected = null, hovered = null;
+let flipped = false, rects = [], matcher = null, maxSelf = 1, maxDepth = 0, matchTotal = 0;
+let lastMtime = null, liveTimer = null;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nodeKey = n => n.n + "\u0001" + n.f + "\u0001" + n.l;
+const base = p => p ? p.split(/[\\/]/).pop() : "";
+const where = n => n.f ? (base(n.f) + ":" + n.l) : "";
+const pct = (a, b) => b ? (100 * a / b) : 0;
+const fmtPct = x => (x >= 10 ? x.toFixed(1) : x >= 0.1 ? x.toFixed(2) : x.toFixed(3)) + "%";
+function fmtSamples(v) {
+  let s = v.toLocaleString() + " samples";
+  if (meta && meta.interval_ms) s += " (~" + (v * meta.interval_ms).toLocaleString(undefined, { maximumFractionDigits: 0 }) + " ms)";
+  return s;
+}
+
+/* ---------------------------------------------------------------- data */
+function prepare(tree) {
+  maxSelf = 1; maxDepth = 0;
+  (function walk(n, parent, depth) {
+    n.parent = parent; n.depth = depth;
+    if (n.s > maxSelf) maxSelf = n.s;
+    if (depth > maxDepth) maxDepth = depth;
+    for (const c of n.c) walk(c, n, depth + 1);
+  })(tree, null, 0);
+  return tree;
+}
+
+async function load(keepFocus) {
+  const idle = $("idle").checked ? "hide" : "show";
+  let res;
+  try { res = await fetch("/api/flamegraph?idle=" + idle); } catch (e) { return fail("Cannot reach the TachyonPulse server."); }
+  const body = await res.json();
+  if (!res.ok) return fail(body.error || "Server error");
+  const path = keepFocus && focus ? pathOf(focus) : null;
+  meta = body.meta; lastMtime = meta.mtime;
+  root = prepare(body.tree);
+  if (!root.v) return fail("No samples in this file" + ($("idle").checked ? " (idle waits are hidden - untick 'Hide idle waits' to see them)." : "."));
+  $("msg").hidden = true;
+  document.querySelector("main .card").hidden = false; document.querySelector(".grid").hidden = false;
+  focus = (path && resolve(path)) || root;
+  selected = focus;
+  $("src").textContent = meta.source + "  -  " + root.v.toLocaleString() + " samples  -  " + meta.generated;
+  applySearch(); render(); renderHot(); loadBlockers();
+}
+function fail(text) {
+  $("msg").textContent = text; $("msg").hidden = false;
+  document.querySelector("main .card").hidden = true; document.querySelector(".grid").hidden = true;
+}
+function pathOf(n) { const p = []; for (let x = n; x && x.parent; x = x.parent) p.unshift(nodeKey(x)); return p; }
+function resolve(path) {
+  let n = root;
+  for (const k of path) { n = n.c.find(c => nodeKey(c) === k); if (!n) return null; }
+  return n;
+}
+
+/* ---------------------------------------------------------------- colour */
+function hash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h); }
+function colourOf(n) {
+  if (n.f === "<task>" || n.n.startsWith("thread ")) return "hsl(215 22% 70%)";  // structural frames: cool grey
+  if ($("colour").value === "name") { const h = hash(n.n); return `hsl(${h % 50} 80% ${58 + (h >> 6) % 12}%)`; }
+  const t = Math.sqrt(n.s / maxSelf);
+  return `hsl(${Math.round(48 - 46 * t)} 85% ${Math.round(68 - 20 * t)}%)`;
+}
+
+/* ---------------------------------------------------------------- layout + draw */
+function layout() {
+  const W = cv.clientWidth; rects = [];
+  const anc = []; for (let a = focus.parent; a; a = a.parent) anc.unshift(a);
+  for (const a of anc) rects.push({ n: a, x: 0, w: W, d: a.depth, anc: true });
+  const scale = W / focus.v;
+  (function rec(n, x) {
+    const w = n.v * scale; if (w < 0.4) return;
+    rects.push({ n, x, w, d: n.depth });
+    let cx = x; for (const c of n.c) { rec(c, cx); cx += c.v * scale; }
+  })(focus, 0);
+  let deepest = 0; for (const r of rects) if (r.d > deepest) deepest = r.d;
+  return deepest;
+}
+function yOf(d, H) { return flipped ? PAD + d * ROW : H - PAD - (d + 1) * ROW; }
+
+function render() {
+  if (!root) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth;
+  const deepest = layout();
+  const H = Math.max(260, (deepest + 1) * ROW + PAD * 2);
+  cv.style.height = H + "px"; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  ctx.font = "12px ui-monospace, Menlo, Consolas, monospace"; ctx.textBaseline = "middle";
+  const cw = ctx.measureText("M").width;
+  for (const r of rects) {
+    const y = yOf(r.d, H), isMatch = matcher && matcher.has(r.n);
+    ctx.globalAlpha = matcher && !isMatch ? 0.28 : (r.anc ? 0.55 : 1);
+    ctx.fillStyle = isMatch ? "#e11d9a" : colourOf(r.n);
+    ctx.fillRect(r.x + 0.5, y + 0.5, Math.max(r.w - 1, 0.5), ROW - 1);
+    ctx.globalAlpha = 1;
+    if (r === hovered || r.n === selected) { ctx.strokeStyle = "#1d1d1b"; ctx.lineWidth = 1.5; ctx.strokeRect(r.x + 1, y + 1, Math.max(r.w - 2, 1), ROW - 2); }
+    if (r.w > cw * 4) {
+      const maxc = Math.floor((r.w - 8) / cw); let t = r.n.n;
+      if (t.length > maxc) t = t.slice(0, Math.max(maxc - 1, 1)) + "\u2026";
+      ctx.fillStyle = isMatch ? "#fff" : "#1d1d1b"; ctx.fillText(t, r.x + 4, y + ROW / 2);
+    }
+  }
+  renderCrumbs(); renderDetail();
+}
+
+function renderCrumbs() {
+  const el = $("crumbs"); el.textContent = "";
+  const chain = []; for (let n = focus; n; n = n.parent) chain.unshift(n);
+  const KEEP = 5;  // long call chains: show the root, a "..." and the last few frames
+  const hidden = chain.length > KEEP + 2 ? chain.length - 1 - KEEP : 0;
+  chain.forEach((n, i) => {
+    if (hidden && i > 0 && i <= hidden) {
+      if (i === 1) { const s = document.createElement("span"); s.className = "sep"; s.textContent = "\u203A \u2026" + hidden + " frames\u2026 \u203A"; el.append(s); }
+      return;
+    }
+    if (i && !(hidden && i === hidden + 1)) { const s = document.createElement("span"); s.className = "sep"; s.textContent = "\u203A"; el.append(s); }
+    const a = document.createElement(i === chain.length - 1 ? "span" : "a");
+    a.textContent = n.n.length > 38 ? n.n.slice(0, 37) + "\u2026" : n.n;
+    if (i < chain.length - 1) a.onclick = () => zoom(n);
+    el.append(a);
+  });
+  if (matcher) {
+    const m = document.createElement("span"); m.className = "match";
+    m.textContent = "match: " + fmtPct(pct(matchTotal, root.v)) + " of all samples"; el.append(m);
+  }
+  const lg = document.createElement("span"); lg.className = "legend";
+  lg.innerHTML = $("colour").value === "heat" ? "cool<i></i>hot (self time)" : "";
+  el.append(lg);
+}
+
+function renderDetail() {
+  const n = selected || focus, el = $("detail");
+  const self = n.s, share = pct(n.v, root.v), ofFocus = pct(n.v, focus.v);
+  el.innerHTML =
+    `<span class="fn">${esc(n.n)}</span>` +
+    (n.f ? `<span class="dim">${esc(n.f)}:${n.l}</span>` : "") +
+    `<span><b>${fmtPct(share)}</b> of all <span class="dim">&middot; ${fmtSamples(n.v)} total</span></span>` +
+    `<span><b>${fmtPct(pct(self, root.v))}</b> self <span class="dim">&middot; ${self.toLocaleString()} samples</span></span>` +
+    (n !== root && focus !== root ? `<span class="dim">${fmtPct(ofFocus)} of zoomed view</span>` : "");
+}
+
+/* ---------------------------------------------------------------- interaction */
+function hit(ev) {
+  const b = cv.getBoundingClientRect(), x = ev.clientX - b.left, y = ev.clientY - b.top, H = b.height;
+  for (let i = rects.length - 1; i >= 0; i--) {
+    const r = rects[i], ry = yOf(r.d, H);
+    if (x >= r.x && x <= r.x + r.w && y >= ry && y < ry + ROW) return r;
+  }
+  return null;
+}
+cv.addEventListener("mousemove", ev => {
+  const r = hit(ev);
+  if (r !== hovered) { hovered = r; render(); }
+  if (!r) { tip.style.display = "none"; return; }
+  const n = r.n;
+  tip.innerHTML = `<b>${esc(n.n)}</b>` + (n.f ? `<br><span class="dim">${esc(n.f)}:${n.l}</span>` : "") +
+    `<br>${fmtPct(pct(n.v, root.v))} of all &middot; ${fmtSamples(n.v)}` +
+    `<br>self ${fmtPct(pct(n.s, root.v))} &middot; ${n.s.toLocaleString()} samples<br><span class="dim">click to zoom</span>`;
+  tip.style.display = "block";
+  tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 10) + "px";
+  tip.style.top = Math.min(ev.clientY + 16, innerHeight - tip.offsetHeight - 10) + "px";
+});
+cv.addEventListener("mouseleave", () => { hovered = null; tip.style.display = "none"; render(); });
+cv.addEventListener("click", ev => { const r = hit(ev); if (r) zoom(r.n); });
+function zoom(n) { focus = n; selected = n; hovered = null; render(); }
+$("reset").onclick = () => { focus = root; selected = root; render(); };
+$("flip").onclick = () => { flipped = !flipped; render(); };
+$("colour").onchange = render;
+$("idle").onchange = () => load(false);
+$("live").onchange = e => {
+  clearInterval(liveTimer);
+  if (e.target.checked) liveTimer = setInterval(async () => {
+    try { const m = await (await fetch("/api/meta")).json(); if (m.mtime !== lastMtime) load(true); } catch (_) {}
+  }, 3000);
+};
+addEventListener("resize", render);
+addEventListener("keydown", e => {
+  if (e.key === "/" && document.activeElement !== $("search")) { e.preventDefault(); $("search").focus(); }
+  else if (e.key === "Escape") { $("search").value = ""; applySearch(); $("reset").click(); $("search").blur(); }
+});
+
+/* ---------------------------------------------------------------- search */
+function applySearch() {
+  const q = $("search").value.trim(); matcher = null; matchTotal = 0; $("search").classList.remove("bad");
+  if (q && root) {
+    let re; try { re = new RegExp(q, "i"); } catch (e) { $("search").classList.add("bad"); render(); return; }
+    matcher = new Set();
+    (function walk(n, inside) {
+      const m = re.test(n.n) || re.test(n.f);
+      if (m) { matcher.add(n); if (!inside) matchTotal += n.v; }
+      for (const c of n.c) walk(c, inside || m);
+    })(root, false);
+  }
+  render();
+}
+$("search").addEventListener("input", applySearch);
+function findFunction(name) { $("search").value = "^" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$"; applySearch(); }
+
+/* ---------------------------------------------------------------- side panels */
+function renderHot() {
+  const agg = new Map();
+  (function walk(n) {
+    if (n.s > 0 && n !== root) {
+      const k = n.n + "\u0001" + n.f, a = agg.get(k) || { n: n.n, f: n.f, l: n.l, s: 0 };
+      a.s += n.s; agg.set(k, a);
+    }
+    for (const c of n.c) walk(c);
+  })(root);
+  const rows = [...agg.values()].sort((a, b) => b.s - a.s).slice(0, 15);
+  const top = rows.length ? rows[0].s : 1;
+  $("hot").innerHTML = rows.length
+    ? "<table><tr><th>Function</th><th class='num'>Self</th></tr>" + rows.map((r, i) =>
+      `<tr class="row" data-i="${i}"><td><div class="fnname">${esc(r.n)}</div><div class="file">${esc(where(r))}</div>` +
+      `<div class="bar"><i style="width:${pct(r.s, top)}%"></i></div></td>` +
+      `<td class="num"><b>${fmtPct(pct(r.s, root.v))}</b><div class="file">${r.s.toLocaleString()}</div></td></tr>`).join("") + "</table>"
+    : `<div class="empty">No self time recorded.</div>`;
+  $("hot").querySelectorAll("tr.row").forEach(tr => tr.onclick = () => findFunction(rows[+tr.dataset.i].n));
+}
+
+async function loadBlockers() {
+  let rep; try { rep = await (await fetch("/api/blockers")).json(); } catch (_) { rep = { blocks: [] }; }
+  const blocks = rep.blocks || [];
+  $("blkmeta").textContent = blocks.length ? `${blocks.length} found > ${rep.threshold_ms} ms` : "";
+  if (!blocks.length) {
+    $("blk").innerHTML = `<div class="empty">${meta && meta.has_blockers
+      ? "No blocking over the threshold was observed."
+      : "No blocker report loaded. Run <span class='fnname'>tachyonPulse.py blockers PID --json report.json</span> and start this page with <span class='fnname'>--blockers report.json</span>."}</div>`;
+    return;
+  }
+  $("blk").innerHTML = "<table><tr><th>Blocking function</th><th class='num'>Duration</th></tr>" + blocks.map((b, i) =>
+    `<tr class="row" data-i="${i}"><td><span class="sev ${esc(b.severity)}">${esc(b.severity)}</span> ` +
+    `<span class="fnname">${esc(b.culprit.func)}</span><div class="file">${esc(base(b.culprit.file))}:${b.culprit.line}` +
+    ` &middot; +${b.start_s}s${b.task ? " &middot; " + esc(b.task) : ""}</div>` +
+    (b.culprit.code ? `<div class="code">${esc(b.culprit.code)}</div>` : "") + `</td>` +
+    `<td class="num"><b>${b.duration_ms.toLocaleString(undefined, { maximumFractionDigits: 1 })} ms</b></td></tr>`).join("") + "</table>";
+  $("blk").querySelectorAll("tr.row").forEach(tr => tr.onclick = () => findFunction(blocks[+tr.dataset.i].culprit.func));
+}
+
+load(false);
+</script>
+</body>
+</html>
