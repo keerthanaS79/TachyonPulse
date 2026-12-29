@@ -167,6 +167,22 @@ def main():
     sampling_args(p, 15)
     p.set_defaults(func=flamegraph)
 
+    # diff
+
+    p = sub.add_parser("diff", help="compare two CPU snapshots (commit A vs commit B)")
+    p.add_argument("before", help="collapsed stacks of commit A (record --mode cpu)")
+    p.add_argument("after", help="collapsed stacks of commit B")
+    p.add_argument("--requests-a", type=int, help="requests served while recording A")
+    p.add_argument("--requests-b", type=int, help="requests served while recording B")
+    p.add_argument("-r", "--rate", default="1khz", help="sampling rate used by record")
+    p.add_argument("--min-change", type=float, default=10.0, help="ignore changes below this %% of the old value")
+    p.add_argument("--min-share", type=float, default=0.5, help="ignore changes below this %% of A's total CPU")
+    p.add_argument("--top", type=int, default=20, help="rows to print")
+    p.add_argument("--json", metavar="FILE", help="also write the result as JSON")
+    p.add_argument("--html", metavar="FILE", help="also write a self-contained HTML report")
+    p.add_argument("--fail-on-regression", action="store_true", help="exit 1 if anything regressed (for CI)")
+    p.set_defaults(func=diff)
+
     opts = parser.parse_args()
     if opts.command in ("dump", "record"):
         check_target(opts.pid)
