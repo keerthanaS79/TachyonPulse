@@ -110,6 +110,22 @@ def diff(opts):
     if code:
         sys.exit(code)
 
+#----livestream code------
+
+def live(opts):
+    check_target(opts.pid)
+    require_python_315()
+    import live_stream
+    from blocker_detector import rate_to_hz
+
+    hz = rate_to_hz(opts.rate)
+    if not hz or opts.every <= 0:
+        sys.exit("Error: --rate and --every must be positive")
+    live_stream.serve_live(opts.pid, hz, mode=opts.mode, every_s=opts.every, port=opts.port,
+                           host=opts.host, blockers=opts.blockers,
+                           open_browser=not opts.no_browser, save=opts.save)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Attach to a live Python process")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -182,6 +198,18 @@ def main():
     p.add_argument("--html", metavar="FILE", help="also write a self-contained HTML report")
     p.add_argument("--fail-on-regression", action="store_true", help="exit 1 if anything regressed (for CI)")
     p.set_defaults(func=diff)
+
+    # live
+    p = sub.add_parser("live", parents=[pid_arg], help="stream the flamegraph to the browser over WebSockets")
+    p.add_argument("--every", type=float, default=2.0, help="seconds between updates (default 2)")
+    p.add_argument("-r", "--rate", default="1khz", help="sampling rate, e.g. 1khz or 5000")
+    p.add_argument("--mode", choices=["cpu", "wall"], default="cpu")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", default="127.0.0.1", help="interface to listen on")
+    p.add_argument("--blockers", metavar="REPORT", help="blockers --json report to show beside the graph")
+    p.add_argument("--save", metavar="FILE", help="on exit, save all samples as collapsed stacks")
+    p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
+    p.set_defaults(func=live)
 
     opts = parser.parse_args()
     if opts.command in ("dump", "record"):

@@ -6,6 +6,7 @@ import FlameCanvas from "./components/FlameCanvas.jsx";
 import HotFunctions from "./components/HotFunctions.jsx";
 import Toolbar from "./components/Toolbar.jsx";
 import { useBlockers, useFlamegraph } from "./hooks/useFlamegraph.js";
+import { useLiveStream } from "./hooks/useLiveStream.js";
 import { escapeRegex, findMatches, pathOf, resolvePath } from "./lib/tree.js";
 
 export default function App() {
@@ -19,6 +20,12 @@ export default function App() {
   const searchRef = useRef(null);
 
   const data = useFlamegraph({ hideIdle, live });
+  const streaming = !!data.meta?.streaming; // server started with `tachyonPulse.py live`
+  useEffect(() => {
+    if (streaming) setLive(true);
+  }, [streaming]);
+  const stream = useLiveStream({ enabled: streaming && live, hideIdle });
+  const view = stream ? { ...stream, meta: { ...data.meta, generated: stream.generated } } : data;
   const blockers = useBlockers();
   const ready = data.status === "ready";
   const root = ready ? data.root : null;
@@ -58,9 +65,9 @@ export default function App() {
   const toolbar = (
     <Toolbar
       ref={searchRef}
-      source={data.meta?.source}
+      source={view.meta?.source}
       sampleCount={root ? root.v : 0}
-      generated={data.meta?.generated}
+      generated={view.meta?.generated}
       query={query}
       queryInvalid={!!matches?.invalid}
       onQuery={setQuery}
@@ -102,15 +109,15 @@ export default function App() {
             matches={matches && !matches.invalid ? matches : null}
             flipped={flipped}
             colourMode={colourMode}
-            maxSelf={data.maxSelf}
-            intervalMs={data.meta.interval_ms}
+            maxSelf={view.maxSelf}
+            intervalMs={view.meta.interval_ms}
             onZoom={zoom}
           />
           <DetailBar node={selected || focus} root={root} focus={focus} intervalMs={data.meta.interval_ms} />
         </section>
         <div className="grid">
           <HotFunctions root={root} onPick={findFunction} />
-          <Blockers report={blockers} hasReport={data.meta.has_blockers} onPick={findFunction} />
+          <Blockers report={blockers} hasReport={view.meta.has_blockers} onPick={findFunction} />
         </div>
       </main>
     </>
